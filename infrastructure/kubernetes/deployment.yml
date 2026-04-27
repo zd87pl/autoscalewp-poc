@@ -1,0 +1,99 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wp-site
+  namespace: wp-autoscale
+  labels:
+    app: wp-site
+    autoscalewp.io/predictive-scaling: "true"
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: wp-site
+  template:
+    metadata:
+      labels:
+        app: wp-site
+    spec:
+      serviceAccountName: wp-agent-sa
+      containers:
+        - name: wp
+          image: gcr.io/PROJECT_ID/wp-site:latest
+          ports:
+            - containerPort: 80
+          env:
+            - name: WP_ENV
+              value: "production"
+            - name: DB_HOST
+              value: "127.0.0.1:3306"
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: wp-db-credentials
+                  key: database
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: wp-db-credentials
+                  key: username
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: wp-db-credentials
+                  key: password
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+          livenessProbe:
+            httpGet:
+              path: /wp-health.php
+              port: 80
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /wp-health.php
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 3
+        # Cloud SQL Auth Proxy sidecar
+        - name: cloud-sql-proxy
+          image: gcr.io/cloudsql-docker/gce-proxy:latest
+          command:
+            - "/cloud_sql_proxy"
+            - "-instances=PROJECT_ID:REGION:INSTANCE_NAME=tcp:3306"
+          securityContext:
+            runAsNonRoot: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+        # Agent sidecar: reports metrics to AutoscaleWP control plane
+        - name: autoscalewp-agent-sidecar
+          image: gcr.io/PROJECT_ID/autoscalewp-agent:v0.1.0
+          env:
+            - name: AGENT_SITE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['site-id']
+            - name: AGENT_API_URL
+              value: "https://agent.autoscalewp.io"
+            - name: AGENT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: wp-agent-credentials
+                  key: api-key
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"

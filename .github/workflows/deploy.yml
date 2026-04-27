@@ -1,0 +1,122 @@
+name: Agentic Deploy Pipeline
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main]
+
+jobs:
+  agentic-review:
+    name: 🤖 AI Infrastructure Review
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Agent CLI
+        run: |
+          pip install -e ./cli
+
+      - name: Analyze Deploy Impact
+        id: impact
+        run: |
+          autoscalewp analyze-deploy \
+            --commit ${{ github.sha }} \
+            --branch ${{ github.ref_name }} \
+            --repo ${{ github.repository }} \
+            --output report.json
+        env:
+          AUTOSCALEWP_API_URL: ${{ secrets.AUTOSCALEWP_API_URL }}
+          AUTOSCALEWP_API_KEY: ${{ secrets.AUTOSCALEWP_API_KEY }}
+
+      - name: Post Agent Comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const report = require('./report.json');
+            const body = `
+            ## 🤖 AutoscaleWP Agent Report
+
+            | Metric | Value |
+            |--------|-------|
+            | Predicted Traffic Change | ${report.predicted_traffic_change} |
+            | Scaling Recommendation | ${report.scaling_action} |
+            | Estimated Extra Cost | $${report.estimated_cost}/day |
+            | Risk Score | ${report.risk_score}/100 |
+            | Pre-scale Nodes | ${report.recommended_nodes} |
+
+            <details>
+            <summary>Deploy Graph Analysis</summary>
+
+            \`\`\`json
+            ${JSON.stringify(report.deploy_graph, null, 2)}
+            \`\`\`
+            </details>
+            `;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });
+
+  canary-deploy:
+    name: 🚀 Canary Deploy with Agentic Guardrails
+    runs-on: ubuntu-latest
+    needs: agentic-review
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure WP Engine / GCP Auth
+        run: |
+          echo "${{ secrets.WPE_SSH_KEY }}" > wpe_key.pem
+          chmod 600 wpe_key.pem
+
+      - name: Build & Push Container
+        run: |
+          docker build -t gcr.io/${{ secrets.GCP_PROJECT }}/wp-${{ github.repository }}:${{ github.sha }} ./wordpress
+          docker push gcr.io/${{ secrets.GCP_PROJECT }}/wp-${{ github.repository }}:${{ github.sha }}
+
+      - name: Notify Agent of Deploy Start
+        run: |
+          curl -X POST ${{ secrets.AUTOSCALEWP_API_URL }}/v1/deploy/start \
+            -H "Authorization: Bearer ${{ secrets.AUTOSCALEWP_API_KEY }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "site_id": "${{ vars.SITE_ID }}",
+              "commit_sha": "${{ github.sha }}",
+              "image": "gcr.io/${{ secrets.GCP_PROJECT }}/wp-${{ github.repository }}:${{ github.sha }}"
+            }'
+
+      - name: Canary Rollout (10%)
+        run: |
+          kubectl set image deployment/wp-site wp=gcr.io/${{ secrets.GCP_PROJECT }}/wp-${{ github.repository }}:${{ github.sha }} --namespace=${{ vars.K8S_NAMESPACE }}
+          kubectl rollout status deployment/wp-site --namespace=${{ vars.K8S_NAMESPACE }} --timeout=300s
+
+      - name: Agentic Health Gate
+        run: |
+          autoscalewp health-gate \
+            --site-id ${{ vars.SITE_ID }} \
+            --duration 300 \
+            --thresholds error_rate=0.01,p95_latency=500
+        env:
+          AUTOSCALEWP_API_URL: ${{ secrets.AUTOSCALEWP_API_URL }}
+          AUTOSCALEWP_API_KEY: ${{ secrets.AUTOSCALEWP_API_KEY }}
+
+      - name: Full Rollout or Automated Rollback
+        run: |
+          GATE_STATUS=$(cat gate_status.txt)
+          if [ "$GATE_STATUS" = "PASS" ]; then
+            kubectl scale deployment/wp-site --replicas=${{ vars.PROD_REPLICAS }} --namespace=${{ vars.K8S_NAMESPACE }}
+            echo "Deploy promoted to 100%"
+          else
+            kubectl rollout undo deployment/wp-site --namespace=${{ vars.K8S_NAMESPACE }}
+            curl -X POST ${{ secrets.AUTOSCALEWP_API_URL }}/v1/deploy/rollback \
+              -H "Authorization: Bearer ${{ secrets.AUTOSCALEWP_API_KEY }}" \
+              -d '{"site_id": "${{ vars.SITE_ID }}", "reason": "health_gate_failed"}'
+            echo "Deploy rolled back automatically"
+            exit 1
+          fi

@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: wp-site
+  namespace: wp-autoscale
+  labels:
+    app: wp-site
+spec:
+  type: ClusterIP
+  selector:
+    app: wp-site
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wp-site-ingress
+  namespace: wp-autoscale
+  annotations:
+    kubernetes.io/ingress.class: "gce"
+    networking.gke.io/v1beta1.FrontendConfig: "wp-frontend-config"
+spec:
+  rules:
+    - host: demo.autoscalewp.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: wp-site
+                port:
+                  number: 80

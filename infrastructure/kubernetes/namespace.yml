@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wp-autoscale
+  labels:
+    istio-injection: enabled
+    autoscalewp.io/managed: "true"

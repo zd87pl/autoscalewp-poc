@@ -1,0 +1,59 @@
+# AutoscaleWP Infrastructure Intent Contract
+# Place this file at .wpengine/autoscale.yml in your repo.
+# The agent reads it on every deploy to reconcile desired vs actual state.
+
+apiVersion: autoscalewp.io/v1
+kind: ScalingIntent
+metadata:
+  site_id: demo-store-01
+  environment: production
+spec:
+  strategy: predictive
+
+  # Compute bounds
+  compute:
+    min_nodes: 3
+    max_nodes: 24
+    container:
+      cpu: "2000m"
+      memory: "4Gi"
+
+  # Cost guardrails
+  budget:
+    cost_ceiling_usd_per_day: 480.00
+    alert_threshold_percent: 75
+    notification_channels:
+      - slack: #infrastructure-alerts
+      - email: devops@example.com
+
+  # Predictive pre-emption rules
+  prediction:
+    pre_scale_before_traffic: true
+    pre_scale_window_seconds: 180
+    use_fleet_intelligence: true
+    acceptable_false_positive_rate: 0.15
+
+  # Deploy-time behavior
+  deploy:
+    canary_percent: 10
+    health_gate_duration_seconds: 300
+    auto_rollback_on_failure: true
+    max_surge_percent: 25
+
+  # Known quirks overrides (learned by agent, can be manually curated)
+  quirks:
+    - pattern: "elementor + wpml"
+      action: "restart_php_fpm_post_deploy"
+    - pattern: "woocommerce_major_version_bump"
+      action: "pre_scale_2x_and_warm_cache"
+
+  # Business calendar integration (for predictive accuracy)
+  calendar:
+    - name: "Black Friday 2025"
+      start: "2025-11-28T00:00:00Z"
+      end: "2025-12-02T23:59:59Z"
+      forced_min_nodes: 12
+    - name: "Product Drop March"
+      start: "2025-03-15T09:00:00Z"
+      end: "2025-03-15T12:00:00Z"
+      forced_min_nodes: 8
