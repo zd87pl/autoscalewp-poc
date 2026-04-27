@@ -1,6 +1,7 @@
 """
 AutoscaleWP Agent Server
 FastAPI entrypoint for the agentic AI infrastructure layer.
+Serves both the API and the marketing/demo landing page.
 """
 
 import hashlib
@@ -9,7 +10,9 @@ import os
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from deploy_graph import DeployGraphAnalyzer
@@ -18,6 +21,10 @@ from predictor import SpikePredictor
 from scaler import ScalingOrchestrator
 
 app = FastAPI(title="AutoscaleWP Agent", version="0.1.0-poc")
+
+# Static files and templates
+app.mount("/static", StaticFiles(directory="static"), name="static")
+templates = Jinja2Templates(directory="templates")
 
 # Initialize core components
 memory = AgentMemory()
@@ -44,9 +51,23 @@ class ScaleIntent(BaseModel):
     strategy: str = "predictive"  # predictive | reactive | canary
 
 
+@app.get("/")
+def landing(request: Request):
+    """Beautiful marketing/demo landing page."""
+    stats = {
+        "sites_monitored": len(memory.list_sites()),
+        "deploys_analyzed": sum(memory.site_memory_size(s) for s in memory.list_sites()),
+        "predictions_made": 0,
+    }
+    response = templates.TemplateResponse("index.html", {"request": request, "stats": stats})
+    response.headers["Cache-Control"] = "public, max-age=60"
+    response.headers["X-AutoscaleWP-Edge"] = "fly.io"
+    return response
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "agent_memory_sites": memory.list_sites()}
+    return {"status": "ok", "agent_memory_sites": memory.list_sites(), "cloudflare_ready": True}
 
 
 @app.post("/v1/deploy")
@@ -154,3 +175,16 @@ def fleet_intelligence():
     Identifies plugin conflicts, shared vulnerability windows, etc.
     """
     return graph_analyzer.fleet_wide_analysis()
+
+
+@app.get("/demo/predict")
+def demo_predict():
+    """Interactive demo endpoint: simulates a deploy prediction."""
+    demo_event = DeployEvent(
+        site_id="demo-store-01",
+        commit_sha="a1b2c3d",
+        branch="main",
+        changed_files=["woocommerce/checkout.php", "plugins/elementor/core.php"],
+        plugin_changes=["woocommerce"],
+    )
+    return receive_deploy(demo_event)
